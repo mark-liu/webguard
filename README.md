@@ -73,7 +73,7 @@ Fetches a URL with SSRF protection and prompt injection scanning.
 | `headers` | object | no | Custom HTTP headers |
 | `raw` | boolean | no | Return raw HTML instead of markdown |
 | `max_chars` | number | no | Return at most N characters (chars, not bytes). Unset = server default (50000, env `WEBGUARD_DEFAULT_MAX_CHARS`); 0 = unlimited |
-| `offset` | number | no | Character offset to start from (default 0). A truncated response ends with `[webguard: chars A-B of TOTAL; pass offset: B to read the next window]` |
+| `offset` | number | no | Character offset to start from (default 0). A truncated response ends with `[webguard: chars A-B of TOTAL; pass offset: B to read the next window]`. A clean page stays scanned in memory for 10 minutes, so an offset read skips the refetch; offset 0 always fetches fresh |
 
 **On PASS**: returns extracted markdown content + metadata.
 **On WARN** (mode=warn): returns content with a warning banner + metadata.

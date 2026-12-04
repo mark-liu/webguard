@@ -5,6 +5,7 @@ mod classify;
 mod config;
 mod fetch;
 mod html;
+mod page_cache;
 mod server;
 
 use clap::Parser;

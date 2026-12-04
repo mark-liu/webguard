@@ -68,6 +68,10 @@ pub struct FetchStats {
     /// Effective `max_chars` for the call; omitted when unlimited (0).
     #[serde(skip_serializing_if = "is_zero_usize", default)]
     pub cap: usize,
+    /// True when an `offset` read was served from the page cache: no fetch
+    /// and no scan ran for this row, the cached scan covered the document.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub cached: bool,
 }
 
 /// Longest base MIME kept in the audit log; anything longer is "invalid".
@@ -924,6 +928,7 @@ mod tests {
             "extracted_chars",
             "truncated",
             "cap",
+            "cached",
         ] {
             assert!(!json.contains(key), "{key} in {json}");
         }
@@ -934,6 +939,7 @@ mod tests {
             extracted_chars: 9,
             truncated: true,
             cap: 5,
+            cached: true,
         };
         let json = serde_json::to_string(&entry).unwrap();
         assert!(json.contains(r#""content_type":"text/plain""#));

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed - paging through a long page no longer refetches it
+
+An `offset` read used to download, parse and scan the whole document again
+just to cut the next window, and 15% of fetches are offset reads. The
+server now keeps the scanned document for 10 minutes and serves later
+windows from it. Only offset reads use the cache; offset 0 always fetches
+fresh. Only pages with zero pattern matches whose window was truncated are
+kept, at most 16 pages and 8 MiB per server. A config or pattern reload
+drops every cached page, scans still in flight included. Cache hits log
+`cached: true` with zero fetch and scan time; `webguard_report` counts them
+and keeps them out of the timing averages.
+
 ## 0.5.7 - 2026-10-10
 
 ### Fixed - deeply nested pages no longer burn minutes of CPU
