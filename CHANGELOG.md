@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.8 - 2026-12-05
 
 ### Changed - paging through a long page no longer refetches it
 
