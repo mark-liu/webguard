@@ -1,41 +1,21 @@
 use guard_core::engine::{Allow, Engine as Matcher, Match as CoreMatch};
 use guard_core::patterns as core;
-use regex::Regex;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
 
-use super::external::parse_severity;
 use super::patterns::{Pattern, PatternType};
 use super::preprocess::{PreprocessResult, demark, extract_html_comments, strip_invisible};
 use super::result::{Match, Severity};
 
 pub struct CompiledPatterns {
     matcher: Matcher,
-    pub all_definitions: Vec<Pattern>,
+    pattern_count: usize,
 }
 
-/// guard-core patterns borrow `'static` strs; leak each distinct string once so
-/// config reloads that rebuild the engine do not grow memory.
-fn intern(s: &str) -> &'static str {
-    static POOL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let mut pool = POOL.get_or_init(Default::default).lock().unwrap();
-    if let Some(&kept) = pool.get(s) {
-        return kept;
-    }
-    let kept: &'static str = s.to_owned().leak();
-    pool.insert(kept);
-    kept
-}
-
-fn to_core(pat: &Pattern) -> Option<core::Pattern> {
+fn to_core(pat: Pattern) -> core::Pattern {
     let (pattern_type, value) = match pat.pattern_type {
         PatternType::Literal => (core::PatternType::Literal, pat.value.to_lowercase()),
-        // Invalid external regexes are skipped, as before, instead of panicking.
-        PatternType::Regex => {
-            Regex::new(&pat.value).ok()?;
-            (core::PatternType::Regex, pat.value.clone())
-        }
+        PatternType::Regex => (core::PatternType::Regex, pat.value),
     };
     let severity = match pat.severity {
         Severity::Low => core::Severity::Low,
@@ -43,28 +23,35 @@ fn to_core(pat: &Pattern) -> Option<core::Pattern> {
         Severity::High => core::Severity::High,
         Severity::Critical => core::Severity::Critical,
     };
-    Some(core::Pattern {
-        id: intern(&pat.id),
-        category: intern(&pat.category),
+    core::Pattern {
+        id: pat.id.into(),
+        category: pat.category.into(),
         severity,
         pattern_type,
-        value: intern(&value),
-    })
+        value: value.into(),
+    }
 }
 
 impl CompiledPatterns {
     pub fn new(patterns: Vec<Pattern>) -> Self {
-        let defs = patterns.iter().filter_map(to_core).collect();
-        // The matcher's own threshold is unused: stage 2 scores webguard's matches.
-        let matcher = Matcher::with_patterns("medium", Allow::default(), defs);
+        let pattern_count = patterns.len();
+        let defs = patterns.into_iter().map(to_core).collect();
+        // Threshold unused: stage 2 scores webguard's matches.
+        let (matcher, skipped) = Matcher::try_with_patterns("medium", Allow::default(), defs);
+        for s in skipped {
+            eprintln!(
+                "warning: skipping pattern {}: invalid regex: {}",
+                s.id, s.error
+            );
+        }
         CompiledPatterns {
             matcher,
-            all_definitions: patterns,
+            pattern_count,
         }
     }
 
     pub fn pattern_count(&self) -> usize {
-        self.all_definitions.len()
+        self.pattern_count
     }
 }
 
@@ -128,37 +115,47 @@ fn lower_with_map(text: &str) -> (String, Option<SourceSpans>) {
     (lower, Some((starts, ends)))
 }
 
-/// Literals match the Unicode-lowercased view (mapped back to source chars),
-/// regexes the source; both non-overlapping, as in 0.5.8.
+/// Literals match the Unicode-lowercased view, mapped back to source chars;
+/// regexes match the source. Both non-overlapping.
 fn scan_text(text: &str, from_decoded: bool, compiled: &CompiledPatterns) -> Vec<Match> {
     let (lower, to_src) = lower_with_map(text);
-    let literals = compiled.matcher.find_literals(&lower).into_iter().map(|m| {
-        let (start, end) = match &to_src {
-            Some((starts, ends)) => (starts[m.offset], ends[m.offset + m.text.len() - 1]),
-            None => (m.offset, m.offset + m.text.len()),
-        };
-        Match {
-            text: text[start..end].to_string(),
-            offset: start,
-            ..to_match(m, from_decoded)
-        }
-    });
-    let regexes = compiled
+    let literals = compiled
         .matcher
-        .find_regexes(text)
+        .find_literals(&lower)
         .into_iter()
-        .map(|m| to_match(m, from_decoded));
-    literals.chain(regexes).collect()
+        .map(|mut m| {
+            let (start, end) = match &to_src {
+                Some((starts, ends)) => (starts[m.offset], ends[m.offset + m.text.len() - 1]),
+                None => (m.offset, m.offset + m.text.len()),
+            };
+            m.text = text[start..end].to_string();
+            m.offset = start;
+            m
+        });
+    literals
+        .chain(compiled.matcher.find_regexes(text))
+        .map(|m| to_match(m, from_decoded))
+        .collect()
 }
 
 fn to_match(m: CoreMatch, from_decoded: bool) -> Match {
     Match {
-        severity: parse_severity(&m.severity),
+        severity: severity_of(&m.severity),
         pattern_id: m.pattern_id,
         category: m.category,
         text: m.text,
         offset: m.offset,
         from_decoded,
+    }
+}
+
+/// Core renders severity with `Severity::as_str`, so it is always lowercase.
+fn severity_of(s: &str) -> Severity {
+    match s {
+        "critical" => Severity::Critical,
+        "high" => Severity::High,
+        "low" => Severity::Low,
+        _ => Severity::Medium,
     }
 }
 
