@@ -39,10 +39,7 @@ impl CompiledPatterns {
         // Threshold unused: stage 2 scores webguard's matches.
         let (matcher, skipped) = Matcher::try_with_patterns("medium", Allow::default(), defs);
         for s in skipped {
-            eprintln!(
-                "warning: skipping pattern {}: invalid regex: {}",
-                s.id, s.error
-            );
+            eprintln!("warning: skipping pattern {}: {}", s.id, s.error);
         }
         CompiledPatterns {
             matcher,
