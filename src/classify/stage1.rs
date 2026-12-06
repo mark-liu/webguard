@@ -246,6 +246,23 @@ mod tests {
     }
 
     #[test]
+    fn test_same_id_external_regexes_both_report() {
+        let regex = |severity| Pattern {
+            id: "x-dup".into(),
+            category: "test".into(),
+            severity,
+            pattern_type: PatternType::Regex,
+            value: "(?i)payload".into(),
+        };
+        let c = CompiledPatterns::new(vec![regex(Severity::Low), regex(Severity::Critical)]);
+        let sev: Vec<_> = scan_text("a PAYLOAD here", false, &c)
+            .into_iter()
+            .map(|m| m.severity)
+            .collect();
+        assert_eq!(sev, [Severity::Low, Severity::Critical]);
+    }
+
+    #[test]
     fn test_overlapping_literals_report_first_match_only() {
         let c = CompiledPatterns::new(vec![literal("x-1", "abc"), literal("x-2", "bc")]);
         let ids: Vec<_> = scan_text("abc", false, &c)
