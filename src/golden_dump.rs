@@ -1,5 +1,6 @@
 //! Golden-baseline dump for engine parity. Run explicitly:
 //! GOLDEN_IN=samples.jsonl GOLDEN_OUT=out.jsonl cargo test --release golden_dump -- --ignored
+//! Optional GOLDEN_EXT=<dir> adds that directory's external YAML patterns.
 
 use crate::classify::{Engine, Sensitivity, result::PARSE_BUDGET_ID};
 use serde_json::{Value, json};
@@ -15,7 +16,15 @@ fn golden_dump() {
         ("medium", Sensitivity::Medium),
         ("high", Sensitivity::High),
     ];
-    let engines: Vec<_> = levels.iter().map(|(n, s)| (*n, Engine::new(*s))).collect();
+    let extra = std::env::var("GOLDEN_EXT").ok().map(|dir| {
+        crate::classify::external::load_external_patterns(std::path::Path::new(&dir))
+            .unwrap()
+            .expect("GOLDEN_EXT has no pattern files")
+    });
+    let engines: Vec<_> = levels
+        .iter()
+        .map(|(n, s)| (*n, Engine::with_patterns(*s, extra.clone())))
+        .collect();
     let mut out = BufWriter::new(std::fs::File::create(output).unwrap());
     let mut budget_trips = Vec::new();
 
