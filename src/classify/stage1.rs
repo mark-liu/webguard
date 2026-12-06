@@ -1,53 +1,64 @@
-use aho_corasick::AhoCorasick;
+use guard_core::engine::{Allow, Engine as Matcher};
+use guard_core::patterns as core;
 use regex::Regex;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
+use super::external::parse_severity;
 use super::patterns::{Pattern, PatternType};
 use super::preprocess::{PreprocessResult, demark, extract_html_comments, strip_invisible};
-use super::result::Match;
+use super::result::{Match, Severity};
 
 pub struct CompiledPatterns {
-    automaton: AhoCorasick,
-    literal_index: Vec<usize>,
-    regex_patterns: Vec<RegexEntry>,
+    matcher: Matcher,
     pub all_definitions: Vec<Pattern>,
 }
 
-struct RegexEntry {
-    re: Regex,
-    pattern_idx: usize,
+/// guard-core patterns borrow `'static` strs; leak each distinct string once so
+/// config reloads that rebuild the engine do not grow memory.
+fn intern(s: &str) -> &'static str {
+    static POOL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut pool = POOL.get_or_init(Default::default).lock().unwrap();
+    if let Some(&kept) = pool.get(s) {
+        return kept;
+    }
+    let kept: &'static str = s.to_owned().leak();
+    pool.insert(kept);
+    kept
+}
+
+fn to_core(pat: &Pattern) -> Option<core::Pattern> {
+    let (pattern_type, value) = match pat.pattern_type {
+        PatternType::Literal => (core::PatternType::Literal, pat.value.to_lowercase()),
+        // Invalid external regexes are skipped, as before, instead of panicking.
+        PatternType::Regex => {
+            Regex::new(&pat.value).ok()?;
+            (core::PatternType::Regex, pat.value.clone())
+        }
+    };
+    let severity = match pat.severity {
+        Severity::Low => core::Severity::Low,
+        Severity::Medium => core::Severity::Medium,
+        Severity::High => core::Severity::High,
+        Severity::Critical => core::Severity::Critical,
+    };
+    Some(core::Pattern {
+        id: intern(&pat.id),
+        category: intern(&pat.category),
+        severity,
+        pattern_type,
+        value: intern(&value),
+    })
 }
 
 impl CompiledPatterns {
     pub fn new(patterns: Vec<Pattern>) -> Self {
-        let mut literal_values = Vec::new();
-        let mut literal_indices = Vec::new();
-        let mut regex_patterns = Vec::new();
-
-        for (i, pat) in patterns.iter().enumerate() {
-            match pat.pattern_type {
-                PatternType::Literal => {
-                    literal_values.push(pat.value.to_lowercase());
-                    literal_indices.push(i);
-                }
-                PatternType::Regex => {
-                    if let Ok(re) = Regex::new(&pat.value) {
-                        regex_patterns.push(RegexEntry { re, pattern_idx: i });
-                    }
-                }
-            }
-        }
-
-        let automaton = AhoCorasick::builder()
-            .ascii_case_insensitive(true)
-            .build(&literal_values)
-            .expect("failed to build Aho-Corasick automaton");
-
+        let defs = patterns.iter().filter_map(to_core).collect();
+        // The matcher's own threshold is unused: stage 2 scores webguard's matches.
+        let matcher = Matcher::with_patterns("medium", Allow::default(), defs);
         CompiledPatterns {
-            automaton,
-            literal_index: literal_indices,
-            regex_patterns,
+            matcher,
             all_definitions: patterns,
         }
     }
@@ -95,66 +106,20 @@ pub fn scan_stage1(pp: &PreprocessResult, compiled: &CompiledPatterns) -> Vec<Ma
     merge_sources(sources)
 }
 
-/// Per lowercased byte: start and end of the source char it came from.
-type SourceSpans = (Vec<usize>, Vec<usize>);
-
-/// Lowercased text plus, for non-ASCII input, the source char start and end
-/// for each of its bytes: U+0130 lowercases to two chars.
-fn lower_with_map(text: &str) -> (String, Option<SourceSpans>) {
-    if text.is_ascii() {
-        return (text.to_ascii_lowercase(), None);
-    }
-    let mut lower = String::with_capacity(text.len());
-    let mut starts = Vec::with_capacity(text.len());
-    let mut ends = Vec::with_capacity(text.len());
-    for (i, c) in text.char_indices() {
-        for lc in c.to_lowercase() {
-            lower.push(lc);
-            starts.extend(std::iter::repeat_n(i, lc.len_utf8()));
-            ends.extend(std::iter::repeat_n(i + c.len_utf8(), lc.len_utf8()));
-        }
-    }
-    (lower, Some((starts, ends)))
-}
-
 fn scan_text(text: &str, from_decoded: bool, compiled: &CompiledPatterns) -> Vec<Match> {
-    let mut matches = Vec::new();
-    let (lower, to_src) = lower_with_map(text);
-
-    // Aho-Corasick literal matching
-    for m in compiled.automaton.find_iter(&lower) {
-        let pat_idx = compiled.literal_index[m.pattern().as_usize()];
-        let pat = &compiled.all_definitions[pat_idx];
-        let (start, end) = match &to_src {
-            Some((starts, ends)) => (starts[m.start()], ends[m.end() - 1]),
-            None => (m.start(), m.end()),
-        };
-        matches.push(Match {
-            pattern_id: pat.id.clone(),
-            category: pat.category.clone(),
-            severity: pat.severity,
-            text: text[start..end].to_string(),
-            offset: start,
+    compiled
+        .matcher
+        .find(text)
+        .into_iter()
+        .map(|m| Match {
+            severity: parse_severity(&m.severity),
+            pattern_id: m.pattern_id,
+            category: m.category,
+            text: m.text,
+            offset: m.offset,
             from_decoded,
-        });
-    }
-
-    // Regex matching
-    for re_entry in &compiled.regex_patterns {
-        let pat = &compiled.all_definitions[re_entry.pattern_idx];
-        for m in re_entry.re.find_iter(text) {
-            matches.push(Match {
-                pattern_id: pat.id.clone(),
-                category: pat.category.clone(),
-                severity: pat.severity,
-                text: m.as_str().to_string(),
-                offset: m.start(),
-                from_decoded,
-            });
-        }
-    }
-
-    matches
+        })
+        .collect()
 }
 
 type MatchKey = (String, String, bool);
@@ -222,16 +187,6 @@ mod tests {
         assert_eq!(&text[m.offset..m.offset + m.text.len()], m.text);
         let pp = preprocess(&text).unwrap();
         assert!(!scan_stage1(&pp, &compiled()).is_empty());
-    }
-
-    #[test]
-    fn test_match_ending_inside_expansion_keeps_source_char() {
-        let text = "xx abc\u{130} yy";
-        let (lower, map) = lower_with_map(text);
-        let (starts, ends) = map.unwrap();
-        let start = lower.find("abci").unwrap();
-        let end = start + "abci".len();
-        assert_eq!(&text[starts[start]..ends[end - 1]], "abc\u{130}");
     }
 
     #[test]

@@ -72,7 +72,7 @@ pub fn load_external_patterns(dir: &Path) -> std::io::Result<Option<Vec<Pattern>
     }
 }
 
-fn parse_severity(s: &str) -> Severity {
+pub(crate) fn parse_severity(s: &str) -> Severity {
     match s.to_lowercase().as_str() {
         "critical" => Severity::Critical,
         "high" => Severity::High,
