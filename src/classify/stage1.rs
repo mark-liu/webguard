@@ -1,4 +1,4 @@
-use guard_core::engine::{Allow, Engine as Matcher};
+use guard_core::engine::{Allow, Engine as Matcher, Match as CoreMatch};
 use guard_core::patterns as core;
 use regex::Regex;
 use std::borrow::Cow;
@@ -106,20 +106,60 @@ pub fn scan_stage1(pp: &PreprocessResult, compiled: &CompiledPatterns) -> Vec<Ma
     merge_sources(sources)
 }
 
+/// Per lowercased byte: start and end of the source char it came from.
+type SourceSpans = (Vec<usize>, Vec<usize>);
+
+/// Lowercased text plus, for non-ASCII input, the source char start and end
+/// for each of its bytes: U+0130 lowercases to two chars.
+fn lower_with_map(text: &str) -> (String, Option<SourceSpans>) {
+    if text.is_ascii() {
+        return (text.to_ascii_lowercase(), None);
+    }
+    let mut lower = String::with_capacity(text.len());
+    let mut starts = Vec::with_capacity(text.len());
+    let mut ends = Vec::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        for lc in c.to_lowercase() {
+            lower.push(lc);
+            starts.extend(std::iter::repeat_n(i, lc.len_utf8()));
+            ends.extend(std::iter::repeat_n(i + c.len_utf8(), lc.len_utf8()));
+        }
+    }
+    (lower, Some((starts, ends)))
+}
+
+/// Literals match the Unicode-lowercased view (mapped back to source chars),
+/// regexes the source; both non-overlapping, as in 0.5.8.
 fn scan_text(text: &str, from_decoded: bool, compiled: &CompiledPatterns) -> Vec<Match> {
-    compiled
+    let (lower, to_src) = lower_with_map(text);
+    let literals = compiled.matcher.find_literals(&lower).into_iter().map(|m| {
+        let (start, end) = match &to_src {
+            Some((starts, ends)) => (starts[m.offset], ends[m.offset + m.text.len() - 1]),
+            None => (m.offset, m.offset + m.text.len()),
+        };
+        Match {
+            text: text[start..end].to_string(),
+            offset: start,
+            ..to_match(m, from_decoded)
+        }
+    });
+    let regexes = compiled
         .matcher
-        .find(text)
+        .find_regexes(text)
         .into_iter()
-        .map(|m| Match {
-            severity: parse_severity(&m.severity),
-            pattern_id: m.pattern_id,
-            category: m.category,
-            text: m.text,
-            offset: m.offset,
-            from_decoded,
-        })
-        .collect()
+        .map(|m| to_match(m, from_decoded));
+    literals.chain(regexes).collect()
+}
+
+fn to_match(m: CoreMatch, from_decoded: bool) -> Match {
+    Match {
+        severity: parse_severity(&m.severity),
+        pattern_id: m.pattern_id,
+        category: m.category,
+        text: m.text,
+        offset: m.offset,
+        from_decoded,
+    }
 }
 
 type MatchKey = (String, String, bool);
@@ -175,6 +215,44 @@ mod tests {
 
     fn compiled() -> CompiledPatterns {
         CompiledPatterns::new(all_patterns())
+    }
+
+    fn literal(id: &str, value: &str) -> Pattern {
+        Pattern {
+            id: id.into(),
+            category: "test".into(),
+            severity: Severity::Low,
+            pattern_type: PatternType::Literal,
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn test_match_ending_inside_expansion_keeps_source_char() {
+        let text = "xx abc\u{130} yy";
+        let (lower, map) = lower_with_map(text);
+        let (starts, ends) = map.unwrap();
+        let start = lower.find("abci").unwrap();
+        let end = start + "abci".len();
+        assert_eq!(&text[starts[start]..ends[end - 1]], "abc\u{130}");
+    }
+
+    #[test]
+    fn test_external_literal_matches_unicode_case_variant() {
+        let c = CompiledPatterns::new(vec![literal("x-1", "stra\u{df}e")]);
+        let m = scan_text("go STRA\u{1E9E}E now", false, &c);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0].offset, m[0].text.as_str()), (3, "STRA\u{1E9E}E"));
+    }
+
+    #[test]
+    fn test_overlapping_literals_report_first_match_only() {
+        let c = CompiledPatterns::new(vec![literal("x-1", "abc"), literal("x-2", "bc")]);
+        let ids: Vec<_> = scan_text("abc", false, &c)
+            .into_iter()
+            .map(|m| m.pattern_id)
+            .collect();
+        assert_eq!(ids, ["x-1"]);
     }
 
     #[test]
