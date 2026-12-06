@@ -8,6 +8,9 @@ mod html;
 mod page_cache;
 mod server;
 
+#[cfg(test)]
+mod golden_dump;
+
 use clap::Parser;
 use rmcp::ServiceExt;
 use std::path::PathBuf;
