@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.9 - 2026-12-07
+
+### Changed - stage-1 matching runs on the shared guard-core engine
+
+Stage-1 pattern matching now runs on guard-core v0.1.0, the engine mcpguard
+uses, with webguard's own 37 patterns plus operator YAML. Output is
+byte-identical to 0.5.8 on the 505-sample golden set and on a 4,014-sample
+Unicode fuzz corpus, with and without external patterns.
+
+### Fixed - an empty or zero-width external pattern no longer crashes or blocks every page
+
+An empty `literal` in a pattern YAML panicked on any page with non-ASCII text,
+and a regex that matches the empty string (`a*`, `^`) blocked every page. Both
+are now skipped at load with a warning on stderr, as invalid regexes already
+were. Zero-length regex hits (a lone `\b`) no longer count as detections.
+
 ## 0.5.8 - 2026-12-05
 
 ### Changed - paging through a long page no longer refetches it
