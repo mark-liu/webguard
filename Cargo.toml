@@ -14,7 +14,7 @@ name = "webguard"
 path = "src/main.rs"
 
 [dependencies]
-guard-core = { path = "../guard-core" }
+guard-core = { git = "https://github.com/mark-liu/guard-core", tag = "v0.1.0" }
 # MCP protocol
 rmcp = { version = "1", features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["full"] }
